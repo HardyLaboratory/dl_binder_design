@@ -743,12 +743,10 @@ class ProteinMPNN_runner:
         arg_dict = mpnn_util.set_default_args(num_seqs, omit_AAs=self.omit_AAs)
         arg_dict['temperature'] = self.temperature
 
-        if len(sample_feats.chains) == 1:
-            masked_chains = sample_feats.chains
-            visible_chains = []
-        else:
-            masked_chains = sample_feats.chains[:-1]
-            visible_chains = [sample_feats.chains[-1]]
+        # Only chain 0 (the design/binder chain, see thread_mpnn_seq) is masked/designed;
+        # every other chain is visible/fixed context, however many target chains there are.
+        masked_chains = sample_feats.chains[:1]
+        visible_chains = sample_feats.chains[1:]
 
         fixed_positions_dict = {feature_dict['name']: sample_feats.fixed_res}
 
