@@ -254,9 +254,15 @@ class AF2_runner():
             pae_binder = np.mean(pae[:binderlen, :binderlen])
             pae_target = np.mean(pae[binderlen:, binderlen:])
 
-            pae_interaction1 = np.mean(pae[:binderlen, binderlen:])
-            pae_interaction2 = np.mean(pae[binderlen:, :binderlen])
-            pae_interaction = (pae_interaction1 + pae_interaction2) / 2
+            # RFD4 min_ipae_coi: average the two directional minima for each
+            # binder–target chain pair, then report the lowest pair score (Å).
+            interface_scores = []
+            for chain in np.unique(feat_holder.asym_id[binderlen:]):
+                target = feat_holder.asym_id == chain
+                forward = np.min(pae[:binderlen, target])
+                reverse = np.min(pae[target, :binderlen])
+                interface_scores.append((forward + reverse) / 2)
+            pae_interaction = min(interface_scores)
 
             score_dict = {
                 "iptm": confidences["iptm"],

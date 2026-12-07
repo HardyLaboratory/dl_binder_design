@@ -132,7 +132,7 @@ Running the interface prediction script is simple:
 <base_dir>/af2_initial_guess/predict.py -silent my_designs.silent
 ```
 
-This will create a file titled `out.silent` containing the AF2 predictions of your designs. It will also output a file titled `out.sc` with the scores of the designs, `pae_interaction` is the score that showed the most predictivity in the experiments performed in the paper.
+This will create a file titled `out.silent` containing the AF2 predictions of your designs. The score file `out.sc` reports `pae_interaction` in ångströms using the RFD4 `min_ipae_coi` convention. For each target chain, the predictor averages the minimum binder-to-target PAE and the minimum target-to-binder PAE. It reports the lowest of these per-chain scores. Earlier versions reported the mean PAE across all binder–target residue pairs.
 
 With the refactor, this script is now able to read and write PDB and silent files as well as perform both monomer and complex predictions. The arguments for these can be listed by running:
 
