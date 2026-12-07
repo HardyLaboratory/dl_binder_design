@@ -4,6 +4,7 @@ import os
 import numpy as np
 import sys
 import pickle
+import string
 
 from timeit import default_timer as timer
 import argparse
@@ -24,40 +25,31 @@ import af2_util
 import common_util
 
 
-def _rewrite_chain_ids(pdb_text, binderlen):
-    """Assign output chain IDs (A/B) by residue index and insert TER between chains."""
-    if binderlen < 0:
-        return pdb_text
-
-    out_lines = []
-    resid_to_idx = {}
-    next_idx = 0
-    inserted_ter = False
-
+def _rewrite_chain_ids(pdb_text, asym_id):
+    """Label predicted residues in input order, with the binder A and targets B onward."""
+    alphabet = string.ascii_uppercase + string.ascii_lowercase + string.digits
+    chains = list(dict.fromkeys(asym_id))
+    if len(chains) > len(alphabet):
+        raise ValueError("Too many chains for PDB output")
+    labels = dict(zip(chains, alphabet))
+    lines = []
+    residue_index = -1
+    previous_residue = None
     for line in pdb_text.splitlines(True):
         if line.startswith("TER"):
             continue
-
-        if line.startswith("ATOM") or line.startswith("HETATM"):
-            chain_id = line[21]
-            resseq = int(line[22:26])
-            icode = line[26]
-            resid = (chain_id, resseq, icode)
-
-            if resid not in resid_to_idx:
-                resid_to_idx[resid] = next_idx
-                if next_idx == binderlen and not inserted_ter and binderlen > 0:
-                    out_lines.append("TER\n")
-                    inserted_ter = True
-                next_idx += 1
-
-            resid_idx = resid_to_idx[resid]
-            new_chain = "A" if resid_idx < binderlen else "B"
-            line = f"{line[:21]}{new_chain}{line[22:]}"
-
-        out_lines.append(line)
-
-    return "".join(out_lines)
+        if line.startswith(("ATOM", "HETATM")):
+            residue = line[21:27]
+            if residue != previous_residue:
+                residue_index += 1
+                if residue_index and asym_id[residue_index] != asym_id[residue_index - 1]:
+                    lines.append("TER\n")
+                previous_residue = residue
+            line = line[:21] + labels[asym_id[residue_index]] + line[22:]
+        lines.append(line)
+    if residue_index + 1 != len(asym_id):
+        raise ValueError("Predicted residue count differs from input")
+    return "".join(lines)
 
 
 #################################
@@ -87,7 +79,7 @@ parser.add_argument(
 parser.add_argument("-max_amide_dist", type=float, default=3.0, help='The maximum distance between an amide bond\'s carbon and nitrogen (default: 3.0)')
 parser.add_argument("-recycle", type=int, default=3, help='The number of AF2 recycles to perform (default: 3)')
 parser.add_argument("-no_initial_guess", action="store_true", default=False, help='When active, the model will not use an initial guess (default: False)')
-parser.add_argument("-force_monomer", action="store_true", default=False, help='When active, predict only the first chain in a two-chain pdb as a monomer (default: False)')
+parser.add_argument("-force_monomer", action="store_true", default=False, help='When active, predict only the first chain in a complex as a monomer (default: False)')
 parser.add_argument(
     "-use_pdbfixer",
     action="store_true",
@@ -166,7 +158,7 @@ class AF2_runner():
             feat_holder.residue_mask = [False for _ in range(len(feat_holder.seq))]
         else:
             # For interfaces fix the target and predict the binder
-            feat_holder.residue_mask = [int(i) > feat_holder.binderlen for i in range(len(feat_holder.seq))]
+            feat_holder.residue_mask = feat_holder.asym_id != feat_holder.asym_id[0]
 
         template_dict = af2_util.generate_template_features(
             feat_holder.seq,
@@ -192,6 +184,9 @@ class AF2_runner():
                 feat_holder.initial_all_atom_masks,
                 self.max_amide_dist,
             )
+
+            chain_starts = np.flatnonzero(feat_holder.asym_id[1:] != feat_holder.asym_id[:-1]) + 1
+            breaks = sorted(set(breaks).union(chain_starts))
 
         if self.struct_manager.debug_print:
             templated_res = int(np.sum(feat_holder.residue_mask))
@@ -289,9 +284,13 @@ class AF2_runner():
 
         structure_module = prediction_result['structure_module']
 
+        # Score the same binder-versus-target residue pairs as pae_interaction.
+        interface_groups = None
+        if not feat_holder.monomer:
+            interface_groups = np.arange(len(feat_holder.seq)) >= feat_holder.binderlen
         confidences = dict(model.get_confidence_metrics(
             prediction_result,
-            asym_id=None if feat_holder.monomer else feat_holder.asym_id,
+            asym_id=interface_groups,
         ))
         confidences['distogram'] = prediction_result['distogram']
 
@@ -302,7 +301,8 @@ class AF2_runner():
             aatype=feature_dict['aatype'][0],
             atom_positions=structure_module['final_atom_positions'][...],
             atom_mask=structure_module['final_atom_mask'][...],
-            residue_index=feature_dict['residue_index'][0] + 1,
+            residue_index=(np.arange(len(feat_holder.seq)) + 1 if feature_dict['residue_index'][0, -1] >= 9999
+                           else feature_dict['residue_index'][0] + 1),
             b_factors=b_factors,
         )
 
@@ -417,7 +417,7 @@ class StructManager():
         if feat_holder.monomer:
             out_text = pdb_text
         else:
-            out_text = _rewrite_chain_ids(pdb_text, feat_holder.binderlen)
+            out_text = _rewrite_chain_ids(pdb_text, feat_holder.asym_id)
 
         pdbfile = os.path.join(self.outpdbdir, feat_holder.outtag + '.pdb')
         with open(pdbfile, 'w') as handle:
@@ -459,9 +459,6 @@ class StructManager():
             if res["chain"] not in chain_order:
                 chain_order.append(res["chain"])
 
-        if len(chain_order) > 2:
-            raise Exception(f'Pose {pdb_path} has more than two chains. This is not supported by this script.')
-
         selected_chain_ids = set(chain_order)
         monomer = False
         binderlen = -1
@@ -470,7 +467,7 @@ class StructManager():
             monomer = True
         elif self.force_monomer:
             print("/" * 60)
-            print(f"Pose {pdb_path} has two chains. But force_monomer is set to True. Treating as monomer.")
+            print(f"Pose {pdb_path} has {len(chain_order)} chains and force_monomer is set to True. Treating as monomer.")
             print("I am going to assume that the first chain is the binder and that is the chain I will predict")
             print("/" * 60)
 
