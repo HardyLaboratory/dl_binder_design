@@ -114,6 +114,7 @@ def _openmm_relax_pdb_text(pdb_text, max_iterations, restraint_k, platform_name)
         raise ImportError(
             "OpenMM/PDBFixer is required for relaxation. "
             "Install with: conda install -c conda-forge openmm pdbfixer"
+            "For AMD GPUs, install openmm with pip install openmm[hip7] or pip install openmm[hip6]"
         )
 
     # Ramp parameters (same as FreeBindCraft defaults)
@@ -217,8 +218,10 @@ def _openmm_relax_pdb_text(pdb_text, max_iterations, restraint_k, platform_name)
             plat_order = ["CPU"]
         elif platform_name == "CUDA":
             plat_order = ["CUDA", "OpenCL", "CPU"]
+        elif platform_name == "HIP":
+            plat_order = ["HIP", "OpenCL", "CPU"]
         else:  # OpenCL or default
-            plat_order = ["OpenCL", "CUDA", "CPU"]
+            plat_order = ["OpenCL", "CUDA", "HIP", "CPU"]
 
         # A fresh integrator must be created for each attempt: once passed to a
         # Simulation constructor that fails, the integrator is in an invalid state.
@@ -230,6 +233,8 @@ def _openmm_relax_pdb_text(pdb_text, max_iterations, restraint_k, platform_name)
                 props = {}
                 if p_name == "CUDA":
                     props = {"CudaPrecision": "mixed"}
+                elif p_name == "HIP":
+                    props = {"HipPrecision": "mixed"}
                 elif p_name == "OpenCL":
                     props = {"OpenCLPrecision": "single"}
                 integrator = _openmm.LangevinMiddleIntegrator(
